@@ -1,727 +1,594 @@
-﻿using OpenTK.Windowing.Desktop;
-using OpenTK.Windowing.Common;
 using OpenTK.Graphics.OpenGL4;
 using OpenTK.Mathematics;
-using OpenTK.Windowing.GraphicsLibraryFramework;
-using System.Drawing;
-using System.Drawing.Imaging;
-using System;
-using System.Diagnostics;
+using OpenTK.Windowing.Common;
+using OpenTK.Windowing.Desktop;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
-using SixLabors.ImageSharp.Processing;
-using SixLabors.ImageSharp.Advanced;
-using System.Data;
-using System.ComponentModel.DataAnnotations;
-using System.Runtime.ConstrainedExecution;
+using System;
 using System.Collections.Generic;
-using System.IO;
-using System.Data.Common;
+using System.Diagnostics;
+using System.Threading.Tasks;
 
-class Material
+abstract class SceneObject
 {
-    public Color color;
+    public required Material Material { get; init; }
 
-    public float Roughness;
-    public float Transparency;
-    public float Metalness;
-    public float RefractionIndex;
+    public abstract float? HitDistance(Ray ray);
+    public abstract Vector3 HitNormal(Vector3 hitPoint);
+}
 
-    public bool isTransparency = false;
+sealed class Sphere : SceneObject
+{
+    private readonly Vector3 _position;
+    private readonly float _radius;
 
-    public Material(float r, float g, float b,
-                    float roughness = 0f,
-                    float transparency = 0f,
-                    float metalness = 0f,
-                    float refractionIndex = 1.0f)
+    public Sphere(Material material, float x = 0, float y = 0, float z = 0, float radius = 1)
     {
-        color= new Color(r, g, b);
+        Material = material;
+        _position = new Vector3(x, y, z);
+        _radius = radius;
+    }
+
+    public override float? HitDistance(Ray ray)
+    {
+        const float epsilon = 1e-4f;
+
+        Vector3 toCenter = ray.Position - _position;
+        float a = Vector3.Dot(ray.Direction, ray.Direction);
+        float b = 2f * Vector3.Dot(ray.Direction, toCenter);
+        float c = Vector3.Dot(toCenter, toCenter) - _radius * _radius;
+
+        float discriminant = b * b - 4f * a * c;
+        if (discriminant < 0f)
+        {
+            return null;
+        }
+
+        float sqrtDiscriminant = MathF.Sqrt(discriminant);
+        float t1 = (-b - sqrtDiscriminant) / (2f * a);
+        float t2 = (-b + sqrtDiscriminant) / (2f * a);
+
+        if (t1 >= epsilon && t2 >= epsilon) return MathF.Min(t1, t2);
+        if (t1 >= epsilon) return t1;
+        if (t2 >= epsilon) return t2;
+
+        return null;
+    }
+
+    public override Vector3 HitNormal(Vector3 hitPoint)
+    {
+        return Vector3.Normalize(hitPoint - _position);
+    }
+}
+
+sealed class Plane : SceneObject
+{
+    private readonly Vector3 _position;
+    private readonly Vector3 _normal;
+    private readonly float _sizeX;
+    private readonly float _sizeZ;
+
+    public Plane(
+        Material material,
+        float x = 0,
+        float y = 0,
+        float z = 0,
+        float rotXDegrees = 0,
+        float rotYDegrees = 0,
+        float rotZDegrees = 0,
+        float sizeX = 1,
+        float sizeZ = 1)
+    {
+        Material = material;
+        _position = new Vector3(x, y, z);
+        _sizeX = sizeX;
+        _sizeZ = sizeZ;
+
+        float toRadians = MathF.PI / 180f;
+        Matrix4 rotation =
+            Matrix4.CreateRotationX(rotXDegrees * toRadians) *
+            Matrix4.CreateRotationY(rotYDegrees * toRadians) *
+            Matrix4.CreateRotationZ(rotZDegrees * toRadians);
+
+        _normal = Vector3.Normalize(Vector3.TransformNormal(Vector3.UnitY, rotation));
+    }
+
+    public override float? HitDistance(Ray ray)
+    {
+        const float epsilon = 1e-3f;
+
+        float denominator = Vector3.Dot(_normal, ray.Direction);
+        if (MathF.Abs(denominator) < epsilon)
+        {
+            return null;
+        }
+
+        float t = Vector3.Dot(_position - ray.Position, _normal) / denominator;
+        if (t < epsilon)
+        {
+            return null;
+        }
+
+        Vector3 hitPoint = ray.GetPointAt(t);
+        Vector3 local = hitPoint - _position;
+
+        Vector3 planeRight = Vector3.Cross(_normal, Vector3.UnitY);
+        if (planeRight.LengthSquared < epsilon)
+        {
+            planeRight = Vector3.Cross(_normal, Vector3.UnitX);
+        }
+
+        planeRight = Vector3.Normalize(planeRight);
+        Vector3 planeForward = Vector3.Normalize(Vector3.Cross(planeRight, _normal));
+
+        float xDistance = Vector3.Dot(local, planeRight);
+        float zDistance = Vector3.Dot(local, planeForward);
+
+        bool outsideBounds = MathF.Abs(xDistance) > _sizeX / 2f || MathF.Abs(zDistance) > _sizeZ / 2f;
+        return outsideBounds ? null : t;
+    }
+
+    public override Vector3 HitNormal(Vector3 _) => _normal;
+}
+
+sealed class Material
+{
+    public Material(
+        Color color,
+        float roughness = 0f,
+        float transparency = 0f,
+        float metalness = 0f,
+        float refractionIndex = 1f)
+    {
+        Color = color;
         Roughness = roughness;
         Transparency = transparency;
         Metalness = metalness;
         RefractionIndex = refractionIndex;
-        if (transparency > 0.0f)
-        {
-            isTransparency = true;
-        }
     }
+
+    public Color Color { get; }
+    public float Roughness { get; }
+    public float Transparency { get; }
+    public float Metalness { get; }
+    public float RefractionIndex { get; }
 }
+
 static class Materials
 {
-    public static readonly Material RedDiffuse = new Material(1f, 0f, 0f, roughness: 1f);
-    public static readonly Material GreenDiffuse = new Material(0f, 1f, 0f, roughness: 1f);
-    public static readonly Material BlueDiffuse = new Material(0f, 0f, 1f, roughness: 1f);
-
-    public static readonly Material WhiteDiffuse = new Material(1f, 1f, 1f, roughness: 1f);
-    public static readonly Material Mirror = new Material(1f, 1f, 1f, roughness: 0f, metalness: 1f);
-
-    public static readonly Material Glass = new Material(1f, 1f, 1f, metalness: 0.5f, transparency: 1f, refractionIndex: 1.5f);
-    public static readonly Material Gold = new Material(1f, 0.843f, 0f, roughness: 0.2f, metalness: 0.5f);
-
-    public static readonly Material EmissiveRed = new Material(1f, 0f, 0f, roughness: 1f);
+    public static readonly Material WhiteDiffuse = new(new Color(1f, 1f, 1f), roughness: 1f);
+    public static readonly Material Glass = new(new Color(1f, 1f, 1f), metalness: 0.5f, transparency: 1f, refractionIndex: 1.5f);
+    public static readonly Material Gold = new(new Color(1f, 0.843f, 0f), roughness: 0.2f, metalness: 0.5f);
 }
 
-
-abstract class Object
+sealed class DotLight
 {
-    public Material material { get; set; }
-    public abstract float? HitDistance(Ray ray);
-    public abstract Vector3 HitNormal(Vector3 pos);
+    public DotLight(float x = 0, float y = 0, float z = 0, float r = 1, float g = 1, float b = 1, float intensity = 1)
+    {
+        Position = new Vector3(x, y, z);
+        Color = new Color(r, g, b);
+        Intensity = intensity;
+    }
+
+    public Vector3 Position { get; }
+    public Color Color { get; }
+    public float Intensity { get; }
 }
 
-class Sphere : Object
+sealed class Ray
 {
-    Vector3 position;
-
-    float radius;
-
-    
-
-    public Sphere(Material m, float x = 0, float y = 0, float z = 0, float r = 1)
+    public Ray(Vector3 position, Vector3 direction)
     {
-        position = new Vector3(x, y, z);
-        radius = r;
-        material = m;
-    }
-    public override float? HitDistance(Ray ray)
-    {
-        const float epsilon = 1e-4f; // минимальное допустимое расстояние
-
-        Vector3 L = ray.position - position;
-        float R = radius;
-
-        float a = Vector3.Dot(ray.direction, ray.direction); // = 1, если direction нормализован
-        float b = 2f * Vector3.Dot(ray.direction, L);
-        float c = Vector3.Dot(L, L) - R * R;
-
-        float disc = b * b - 4f * a * c;
-        if (disc < 0f)
-            return null;
-
-        float sqrtDisc = MathF.Sqrt(disc);
-        float t1 = (-b - sqrtDisc) / (2f * a);
-        float t2 = (-b + sqrtDisc) / (2f * a);
-
-        // Находим ближайшее положительное пересечение
-        if (t1 >= epsilon && t2 >= epsilon)
-            return MathF.Min(t1, t2);
-        if (t1 >= epsilon)
-            return t1;
-        if (t2 >= epsilon)
-            return t2;
-
-        return null; // оба пересечения за камерой или слишком близко
+        Position = position;
+        Direction = Vector3.Normalize(direction);
     }
 
+    public Vector3 Position { get; }
+    public Vector3 Direction { get; }
 
-    public override Vector3 HitNormal(Vector3 pos)
+    public Vector3 GetPointAt(float distance) => Position + Direction * distance;
+
+    public List<Ray> Reflect(Vector3 hitPoint, Vector3 normal, float roughness, int additionalSamples)
     {
+        var result = new List<Ray>();
+        Vector3 normalizedNormal = Vector3.Normalize(normal);
 
-        return Vector3.Normalize(pos - position);
-    }
-
-}
-
-class Plane : Object
-{
-    Vector3 position;
-
-    Vector3 normal;
-
-    float SizeX;
-    float SizeZ;
-
-    public Plane(Material m, float x = 0, float y = 0, float z = 0,
-             float rotXDegrees = 0, float rotyDegrees = 0, float rotzDegrees = 0,
-             float sizex = 1, float sizez = 1)
-    {
-        position = new Vector3(x, y, z);
-
-        float degToRad = MathF.PI / 180f;
-        float rx = rotXDegrees * degToRad;
-        float ry = rotyDegrees * degToRad;
-        float rz = rotzDegrees * degToRad;
-
-        Matrix4 rotation = Matrix4.CreateRotationX(rx) * Matrix4.CreateRotationY(ry) * Matrix4.CreateRotationZ(rz);
-        this.normal = Vector3.Normalize(Vector3.TransformNormal(new Vector3(0, 1, 0), rotation)); // ← КЛЮЧЕВАЯ СТРОКА
-
-        SizeX = sizex;
-        SizeZ = sizez;
-        material = m;
-    }
-
-    public override float? HitDistance(Ray ray)
-    {
-        const float Epsilon = 1e-3f;
-
-        // 1. Проверка параллельности
-        float denom = Vector3.Dot(normal, ray.direction);
-        if (MathF.Abs(denom) < Epsilon)
-            return null; // Луч почти параллелен плоскости
-
-        // 2. Расчёт параметра пересечения t
-        float t = Vector3.Dot(position - ray.position, normal) / denom;
-        if (t < Epsilon)
-            return null; // Пересечение позади камеры или слишком близко
-
-        // 3. Точка пересечения
-        Vector3 hitPoint = ray.position + t * ray.direction;
-
-        // 4. Локальные оси прямоугольника на плоскости
-        Vector3 planeRight = Vector3.Cross(normal, Vector3.UnitY);
-        if (planeRight.LengthSquared < Epsilon)
-            planeRight = Vector3.Cross(normal, Vector3.UnitX);
-        planeRight = Vector3.Normalize(planeRight);
-        Vector3 planeForward = Vector3.Normalize(Vector3.Cross(planeRight, normal));
-
-        // 5. Преобразование в локальные координаты
-        Vector3 local = hitPoint - position;
-        float xDist = Vector3.Dot(local, planeRight);
-        float zDist = Vector3.Dot(local, planeForward);
-
-        // 6. Проверка попадания в границы
-        if (MathF.Abs(xDist) > SizeX / 2f || MathF.Abs(zDist) > SizeZ / 2f)
-            return null;
-
-        return t;
-    }
-
-    public override Vector3 HitNormal(Vector3 pos)
-    {
-        return normal;
-    }
-}
-
-    class Ray
-{
-    public Vector3 position { get; set; }
-    public Vector3 direction { get; set; }
-
-
-    public Ray(Vector3 pos, Vector3 dir)
-    {
-        position = pos;
-        direction = Vector3.Normalize(dir);
-    }
-    public void InitFromDots(Vector3 pos, Vector3 second)
-    {
-        position = pos;
-        direction = Vector3.Normalize(second-pos);
-    }
-    public List<Ray> ReflectRay(Vector3 pos, Vector3 normal, float roughness, int count)
-    {
-        List<Ray> result = new List<Ray>();
-        normal = Vector3.Normalize(normal);
-
-        // Основной (зеркальный) отражённый вектор
-        Vector3 reflectionDir = Vector3.Normalize(direction - 2 * Vector3.Dot(direction, normal) * normal);
-
-        // Смещение начальной точки вдоль нормали (bias), чтобы избежать самопересечений
+        Vector3 reflectedDirection = Vector3.Normalize(Direction - 2 * Vector3.Dot(Direction, normalizedNormal) * normalizedNormal);
         const float bias = 0.001f;
-        Vector3 origin = pos + normal * bias;
+        Vector3 reflectedOrigin = hitPoint + normalizedNormal * bias;
 
-        // Добавляем основной отражённый луч
-        result.Add(new Ray(origin, reflectionDir));
+        result.Add(new Ray(reflectedOrigin, reflectedDirection));
 
-        if (roughness <= 0.001f || count <= 0)
-            return result;
-
-        // Сэмплинг в конусе вокруг отраженного направления
-        Random rand = new Random();
-        float maxAngle = roughness * 0.5f * (float)Math.PI; // ширина конуса пропорциональна roughness
-
-        // Генерация count дополнительных лучей в конусе
-        for (int i = 0; i < count; i++)
+        if (roughness <= 0.001f || additionalSamples <= 0)
         {
-            // Генерация случайного направления в конусе
-            Vector3 perturbedDir = SampleCone(reflectionDir, maxAngle, rand);
+            return result;
+        }
 
-            result.Add(new Ray(origin, perturbedDir));
+        float maxAngle = roughness * 0.5f * MathF.PI;
+        Random random = new();
+
+        for (int i = 0; i < additionalSamples; i++)
+        {
+            Vector3 sampledDirection = SampleCone(reflectedDirection, maxAngle, random);
+            result.Add(new Ray(reflectedOrigin, sampledDirection));
         }
 
         return result;
     }
 
-    // Метод для сэмплирования единичного вектора внутри конуса вокруг direction
-    private Vector3 SampleCone(Vector3 direction, float maxAngle, Random rand)
+    public Ray? Refract(Vector3 hitPoint, Vector3 normal, float refractionIndex)
     {
-        // Сэмплирование углов в сферических координатах
-        float cosTheta = (float)Math.Cos(maxAngle * rand.NextDouble()); // от cos(maxAngle) до 1
-        float sinTheta = (float)Math.Sqrt(1 - cosTheta * cosTheta);
-        float phi = 2.0f * (float)Math.PI * (float)rand.NextDouble();
+        float relativeIndex = refractionIndex;
+        float cosAngle = Vector3.Dot(Direction, normal);
+        const float epsilon = 0.01f;
 
-        // Базис ортонормальный к direction
+        bool inside = false;
+        Vector3 adjustedNormal = normal;
+
+        if (cosAngle > 0f)
+        {
+            adjustedNormal = -adjustedNormal;
+            relativeIndex = 1 / relativeIndex;
+            inside = true;
+        }
+        else
+        {
+            cosAngle = -cosAngle;
+        }
+
+        float discriminant = 1 - relativeIndex * relativeIndex * (1 - cosAngle * cosAngle);
+        if (discriminant < 0f)
+        {
+            return null;
+        }
+
+        Vector3 refractionDirection = Vector3.Normalize(
+            Direction * relativeIndex +
+            (relativeIndex * cosAngle - MathF.Sqrt(discriminant)) * adjustedNormal);
+
+        Vector3 shiftedPosition = hitPoint + (inside ? adjustedNormal : -adjustedNormal) * epsilon;
+        return new Ray(shiftedPosition, refractionDirection);
+    }
+
+    private static Vector3 SampleCone(Vector3 direction, float maxAngle, Random random)
+    {
+        float cosTheta = (float)Math.Cos(maxAngle * random.NextDouble());
+        float sinTheta = (float)Math.Sqrt(1 - cosTheta * cosTheta);
+        float phi = 2.0f * MathF.PI * (float)random.NextDouble();
+
         Vector3 w = Vector3.Normalize(direction);
         Vector3 u = Vector3.Normalize(Vector3.Cross(Math.Abs(w.X) > 0.1f ? Vector3.UnitY : Vector3.UnitX, w));
         Vector3 v = Vector3.Cross(w, u);
 
-        // Комбинируем
-        Vector3 sampleDir = sinTheta * (float)Math.Cos(phi) * u +
-                            sinTheta * (float)Math.Sin(phi) * v +
-                            cosTheta * w;
+        Vector3 sampleDirection =
+            sinTheta * (float)Math.Cos(phi) * u +
+            sinTheta * (float)Math.Sin(phi) * v +
+            cosTheta * w;
 
-        return Vector3.Normalize(sampleDir);
+        return Vector3.Normalize(sampleDirection);
     }
-    public Ray? RefractRay(Vector3 pos, Vector3 normal, float refractionK)
-    {
-        float n = refractionK;
-        float cosA = Vector3.Dot(direction, normal);
-        float epsilon = 0.01f;
-
-        bool isInside = false;
-
-        if (cosA > 0f)
-        {
-            normal = -normal;
-            n = 1 / n;
-            isInside = true;
-        }
-        else
-        {
-            cosA = -cosA;
-        }
-
-        float disc = 1 - n * n * (1 - cosA * cosA);
-        if (disc < 0)
-        {
-            return null; // Полное внутреннее отражение, нет преломления
-        }
-
-        Vector3 refractionDir = Vector3.Normalize(direction * n + (n * cosA - MathF.Sqrt(disc)) * normal);
-
-        // Смещение позиции в сторону, противоположную нормали, если снаружи (входящий луч)
-        // или по нормали, если внутри объекта (выходящий луч)
-        Vector3 pos1 = pos + (isInside ? normal : -normal) * epsilon;
-
-        return new Ray(pos, refractionDir);
-    }
-
-    public Ray? LightRay(Vector3 hitPos, Vector3 lightPos)
-    {
-        return new Ray(hitPos, Vector3.Normalize(lightPos - hitPos));
-    }
-
-    public Vector3 getSecondDotFromDist(float dist)
-    {
-        return position+Vector3.Normalize(direction)*dist;
-
-    }
-
 }
-public class Color
-{
-    public float R;
-    public float G;
-    public float B;
 
+public sealed class Color
+{
     public Color(float r, float g, float b)
     {
         R = r;
-        G=g; B=b;
+        G = g;
+        B = b;
     }
+
+    public float R { get; }
+    public float G { get; }
+    public float B { get; }
 
     public static Color operator +(Color left, Color right)
-    {
-        Color res = new Color(Math.Clamp( left.R+right.R, 0,1), Math.Clamp(left.G + right.G, 0, 1), Math.Clamp(left.B + right.B, 0, 1));
-        return res;
-    }
+        => new(Math.Clamp(left.R + right.R, 0, 1), Math.Clamp(left.G + right.G, 0, 1), Math.Clamp(left.B + right.B, 0, 1));
+
     public static Color operator -(Color left, Color right)
-    {
-        Color res = new Color(Math.Clamp(left.R - right.R, 0, 1), Math.Clamp(left.G - right.G, 0, 1), Math.Clamp(left.B - right.B, 0, 1));
-        return res;
-    }
+        => new(Math.Clamp(left.R - right.R, 0, 1), Math.Clamp(left.G - right.G, 0, 1), Math.Clamp(left.B - right.B, 0, 1));
+
     public static Color operator *(Color left, float right)
-    {
-        Color res = new Color(Math.Clamp(left.R * right, 0, 1), Math.Clamp(left.G * right, 0, 1), Math.Clamp(left.B * right, 0, 1));
-        return res;
-    }
+        => new(Math.Clamp(left.R * right, 0, 1), Math.Clamp(left.G * right, 0, 1), Math.Clamp(left.B * right, 0, 1));
 
     public static Color operator *(Color left, Color right)
-    {
-        Color res = new Color(Math.Clamp(left.R * right.R, 0, 1), Math.Clamp(left.G * right.G, 0, 1), Math.Clamp(left.B * right.B, 0, 1));
-        return res;
-    }
-}
-class DotLight
-{
-    public Vector3 Position;
-
-    public Color color;
-
-    public float Intensity;
-
-    public DotLight(float x=0,float y=0,float z=0, float r=1, float g=1, float b=1, float intensity=1)
-    {
-        Position = new Vector3(x,y,z);
-        color = new Color(r,g,b);
-        Intensity = intensity;
-    }
+        => new(Math.Clamp(left.R * right.R, 0, 1), Math.Clamp(left.G * right.G, 0, 1), Math.Clamp(left.B * right.B, 0, 1));
 }
 
-
-
-class Program
+static class RayTracer
 {
-    public static Color TraceRay(Ray cur, List<Object> objArray, List<DotLight> lightArray, int depth = 3)
+    public static Color TraceRay(Ray currentRay, List<SceneObject> objects, List<DotLight> lights, int depth = 3)
     {
         if (depth <= 0)
         {
             return new Color(0, 0, 0);
         }
-        depth--;
 
-        Object? nearestObj = null;
-        float? minDist = null;
-
-        foreach (Object obj in objArray)
-        {
-            float? curDist = obj.HitDistance(cur);
-
-            if (curDist != null)
-            {
-                if (minDist == null || curDist < minDist)
-                {
-                    minDist = curDist;
-                    nearestObj = obj;
-                }
-            }
-        }
-        if (minDist == null || nearestObj == null)
+        if (!TryFindNearestHit(currentRay, objects, out SceneObject? nearestObject, out float hitDistance))
         {
             return new Color(0, 0, 0);
         }
-        float NOTnullMinDist = (float)minDist;
 
-        Color pixelColor = new Color(0, 0, 0);
+        Vector3 hitPoint = currentRay.GetPointAt(hitDistance);
+        Vector3 hitNormal = nearestObject!.HitNormal(hitPoint);
+        Material material = nearestObject.Material;
 
-        Vector3 hitPos = cur.getSecondDotFromDist(NOTnullMinDist);
-        Vector3 hitNormal = nearestObj.HitNormal(hitPos);
+        NormalizeMaterialWeights(material, out float transparency, out float metalness);
 
-        Material material = nearestObj.material;
+        Color fresnel = CalculateFresnel(currentRay.Direction, hitNormal, material.Metalness, material.Color);
+        Color localColor = ComputeLocalLighting(currentRay, hitPoint, hitNormal, material, fresnel, objects, lights);
 
-        float transparency = material.Transparency;
-        float metalness = material.Metalness;
-        if (transparency + metalness > 1)
-        {
-            transparency = transparency / (transparency + metalness);
-            metalness = metalness / (transparency + metalness);
-        }
+        List<Ray> reflectedRays = currentRay.Reflect(hitPoint, hitNormal, material.Roughness, (depth - 1) * 2);
+        Color reflectedColor = AverageReflections(reflectedRays, objects, lights, depth - 1) * fresnel;
 
-        List<Ray> ReflectedRays = cur.ReflectRay(hitPos, hitNormal, material.Roughness, (depth - 1) * 2);
-        Ray RefractedRay = cur.RefractRay(hitPos, hitNormal, material.RefractionIndex);
+        Ray? refractedRay = currentRay.Refract(hitPoint, hitNormal, material.RefractionIndex);
+        Color refractedColor = refractedRay is null
+            ? reflectedColor
+            : TraceRay(refractedRay, objects, lights, depth - 1);
 
-        Color localColor = new Color(0, 0, 0);
+        const float brightness = 2f;
+        Color result =
+            localColor * (1 - metalness - transparency) +
+            reflectedColor * metalness +
+            refractedColor * transparency;
 
-        Color f004 = new Color(0.01f, 0.01f, 0.01f);
-        Color f1 = new Color(1, 1, 1);
-        Color f0 = material.color * material.Metalness + f004 * (1 - material.Metalness);
-        Color fresnel = f0 + (f1 - f0) * (float)Math.Pow(1 - Vector3.Dot(cur.direction, hitNormal), 5);
-
-
-        foreach (DotLight light in lightArray)
-        {
-            Ray lightRay = new Ray(new Vector3(0, 0, 0), new Vector3(1, 0, 0));
-            lightRay.InitFromDots(hitPos, light.Position);
-
-            bool isClear = true;
-            float maxDist = (light.Position - hitPos).Length;
-            foreach (Object obj in objArray)
-            {
-                float? curDist = obj.HitDistance(lightRay);
-
-                if (curDist != null)
-                {
-                    if (curDist < maxDist)
-                    {
-                        isClear = false;
-                        break;
-                    }
-                }
-            }
-            if (isClear)
-            {
-
-
-                float diff = Math.Max(0, Vector3.Dot(hitNormal, lightRay.direction));
-                float attenuation = 1.0f / Math.Max(0.0001f, maxDist * maxDist);
-                Color diffuse = material.color * light.color * light.Intensity * diff * attenuation * (f1 - fresnel);
-
-                // --- Спекулярная компонента ---
-                Vector3 viewDir = -cur.direction;
-                Vector3 halfVector = Vector3.Normalize(lightRay.direction + viewDir);
-                float specAngle = Math.Max(0, Vector3.Dot(hitNormal, halfVector));
-                float shininess = 8 + (128 - 8) * (1 - material.Roughness);
-                float specularFactor = MathF.Pow(specAngle, shininess);
-
-                Color specular = fresnel * light.color * light.Intensity * specularFactor * attenuation;
-
-                // --- Суммарный вклад света ---
-                localColor += diffuse + specular;
-
-            }
-
-        }
-        Color ambient = material.color * 0.15f;
-        localColor += ambient;
-        //добавление отражений будет позже
-
-        Color reflectedCollor = new Color(0, 0, 0);
-        float RCR = 0, RCG = 0, RCB = 0;
-        foreach (Ray ray in ReflectedRays)
-        {
-            reflectedCollor = TraceRay(ray, objArray, lightArray, depth-1);
-            RCR += reflectedCollor.R;
-            RCG += reflectedCollor.G;
-            RCB += reflectedCollor.B;
-        }
-        RCR = RCR / ReflectedRays.Count;
-        RCG = RCG / ReflectedRays.Count;
-        RCB = RCB / ReflectedRays.Count;
-        reflectedCollor = new Color(RCR, RCG, RCB);
-        reflectedCollor *= fresnel;
-
-        Color refractedColor = new Color(0, 0, 0);
-
-        if (RefractedRay != null)
-        {
-            refractedColor = TraceRay(RefractedRay, objArray, lightArray, depth);
-        }
-        else
-        {
-            refractedColor = reflectedCollor;
-        }
-
-
-        float brightnessMultiplier = 2f;
-
-        pixelColor = localColor * (1 - metalness - transparency) + reflectedCollor * metalness + refractedColor * transparency;
-
-
-        return pixelColor * brightnessMultiplier;
+        return result * brightness;
     }
 
-
-    public static int shaderProgram;
-
-    public static int CompileShader(string source, ShaderType type)
+    private static bool TryFindNearestHit(Ray ray, IEnumerable<SceneObject> objects, out SceneObject? nearestObject, out float minDistance)
     {
-        // Создаём шейдер указанного типа (VertexShader или FragmentShader)
-        int shader = GL.CreateShader(type);
-        GL.ShaderSource(shader, source); // Загружаем исходный код шейдера
-        GL.CompileShader(shader); // Компилируем шейдер
+        nearestObject = null;
+        minDistance = float.MaxValue;
 
-        // Проверяем статус компиляции
-        GL.GetShader(shader, ShaderParameter.CompileStatus, out int status);
-        if (status == 0) // Если произошла ошибка
+        foreach (SceneObject sceneObject in objects)
         {
-            string log = GL.GetShaderInfoLog(shader); // Получаем лог ошибки
-            Console.WriteLine($"Ошибка компиляции {type}: {log}");
-            throw new Exception("Не удалось скомпилировать шейдер."); // Генерируем исключение
+            float? distance = sceneObject.HitDistance(ray);
+            if (distance is null || distance >= minDistance)
+            {
+                continue;
+            }
+
+            minDistance = distance.Value;
+            nearestObject = sceneObject;
         }
 
-        return shader; // Возвращаем идентификатор шейдера
+        return nearestObject is not null;
     }
 
-    public static int CompileSaders1()
+    private static void NormalizeMaterialWeights(Material material, out float transparency, out float metalness)
     {
-        string vertexShaderSource =
-            @"#version 330 core
+        transparency = material.Transparency;
+        metalness = material.Metalness;
 
-            layout(location = 0) in vec3 aPosition;
-            layout(location = 1) in vec3 aColor;
-            layout(location = 2) in vec2 aTexCoord;
-
-            out vec3 FragColor;
-            out vec2 TexCoord;
-            out float alphaChannel;
-
-            uniform mat4 model;
-            uniform mat4 view;
-            uniform mat4 projection;
-            uniform float aChannel;
-
-            void main()
-            {
-                gl_Position = projection * view * model * vec4(aPosition, 1.0);
-                FragColor = aColor;
-                TexCoord = aTexCoord;
-                alphaChannel = aChannel;
-            }
-            ";
-
-        string fragmentShaderSource =
-            @"#version 330 core
-
-            in vec3 FragColor;
-            in vec2 TexCoord;
-            in float alphaChannel;
-
-            out vec4 FragColorOut;
-
-            uniform sampler2D texture1;
-
-            void main()
-            {
-                FragColorOut = texture(texture1, TexCoord);
-            }
-            ";
-        // Компиляция шейдеров
-        int vertexShader = CompileShader(vertexShaderSource, ShaderType.VertexShader);
-        int fragmentShader = CompileShader(fragmentShaderSource, ShaderType.FragmentShader);
-
-        // Создание и связывание шейдерной программы
-        int shader = GL.CreateProgram();
-        GL.AttachShader(shader, vertexShader);
-        GL.AttachShader(shader, fragmentShader);
-        GL.LinkProgram(shader);
-
-        Console.WriteLine($"Shader: {shader}");
-
-        // Проверка на ошибки линковки
-        GL.GetProgram(shader, GetProgramParameterName.LinkStatus, out int linkStatus);
-        if (linkStatus == 0)
+        float sum = transparency + metalness;
+        if (sum <= 1f)
         {
-            string log = GL.GetProgramInfoLog(shader);
-            Console.WriteLine($"Ошибка линковки программы: {log}");
-            throw new Exception("Не удалось связать шейдерную программу.");
+            return;
         }
 
-        // Удаляем шейдеры после линковки
-        GL.DeleteShader(vertexShader);
-        GL.DeleteShader(fragmentShader);
-
-        // Сохраняем ID программы для использования в рендеринге
-        shaderProgram = shader;
-        return shaderProgram;
-
+        transparency /= sum;
+        metalness /= sum;
     }
-    public static void Main()
+
+    private static Color CalculateFresnel(Vector3 rayDirection, Vector3 normal, float metalness, Color materialColor)
     {
-        int width = 1000;
-        int height = 1000;
-        float fovX = 55.0f;
-        float fovY = 55.0f;
+        Color f004 = new(0.01f, 0.01f, 0.01f);
+        Color white = new(1, 1, 1);
 
-        using var image = new Image<Rgb24>(width, height);
+        Color f0 = materialColor * metalness + f004 * (1 - metalness);
+        float factor = MathF.Pow(1 - Vector3.Dot(rayDirection, normal), 5);
 
-        Vector3 cameraPos = new Vector3(3.5f, 3.5f, 0 - 3.5f);
-        //Vector3 cameraPos = new Vector3(-2.5f, -1.25f, 2.5f);
-        Vector3 lookAt = new Vector3(-0.5f, -0.5f, 0); // куда смотрит
-        //Vector3 lookAt = new Vector3(0.0f, 0.0f, 0.0f); // куда смотрит
-        Vector3 up = new Vector3(0, 1, 0);     // мировой вверх
+        return f0 + (white - f0) * factor;
+    }
 
-        // Базис камеры
-        Vector3 forward = Vector3.Normalize(lookAt - cameraPos);
-        Vector3 right = Vector3.Normalize(Vector3.Cross(forward, up));
-        Vector3 camUp = Vector3.Cross(right, forward);
+    private static Color ComputeLocalLighting(
+        Ray currentRay,
+        Vector3 hitPoint,
+        Vector3 hitNormal,
+        Material material,
+        Color fresnel,
+        List<SceneObject> objects,
+        List<DotLight> lights)
+    {
+        Color white = new(1, 1, 1);
+        Color localColor = new(0, 0, 0);
 
-        List<Object> objects = new List<Object>();
-        List<DotLight> dotLights = new List<DotLight>();
-
-        objects.Add(new Sphere(new Material(1, 1, 1, roughness: 0.0f, metalness: 0.7f), z: 3));
-        objects.Add(new Sphere(new Material(1, 0, 0, roughness: 0.0f, metalness: 0.5f), x: 0, y: 2, z: 3, r: 0.5f));
-        objects.Add(new Sphere(Materials.Gold, x: 0, y: 0, z: 0, r: 0.5f));
-        objects.Add(new Sphere(Materials.Glass, x: 0, y: 0, z: -2, r: 0.9f));
-        objects.Add(new Plane(new Material(0.3f, 0.3f, 0.3f, 1, 0, 0, 1), x: 0, y: -4, z: 0, sizex: 20, sizez: 20));
-        objects.Add(new Plane(Materials.WhiteDiffuse, x: 0, y: 4, z: 0, rotXDegrees: 180, sizex: 8, sizez: 8));
-        objects.Add(new Plane(Materials.WhiteDiffuse, x: 0, y: 0, z: 4, rotXDegrees: 270, sizex: 8, sizez: 8));
-        objects.Add(new Plane(Materials.WhiteDiffuse, x: 4, y: 0, z: 0, rotzDegrees: 90, sizex: 8, sizez: 8));
-        objects.Add(new Plane(Materials.WhiteDiffuse, x: -4, y: 0, z: 0, rotzDegrees: 270, sizex: 8, sizez: 8));
-        objects.Add(new Plane(Materials.WhiteDiffuse, x: 0, y: 0, z: -4, rotXDegrees: 90, sizex: 8, sizez: 8));
-
-        dotLights.Add(new DotLight(y: 3, r: 1, g: 1, b: 1, intensity: 1));
-        dotLights.Add(new DotLight(y: 0, x: 2, z: 3, g: 1, intensity: 1));
-        dotLights.Add(new DotLight(y: 3, x: 0, z: 0, g: 1, intensity: 1));
-        dotLights.Add(new DotLight(y: -3, x: 0, z: 3, r:1, g: 0, b:0, intensity: 1));
-        dotLights.Add(new DotLight(y: -3, x: 0, z: 0, r: 0, g: 1, b: 0, intensity: 1));
-        dotLights.Add(new DotLight(y: -3, x: 0, z: -3, r: 0, g: 0, b: 1, intensity: 1));
-
-        dotLights.Add(new DotLight(y: -1, x: -3.0f, z: 2.2f, r: 1, g: 0, b: 0, intensity: 1));
-        dotLights.Add(new DotLight(y: -1, x: -3.0f, z: 1.7f, r: 0, g: 1, b: 0, intensity: 1));
-        dotLights.Add(new DotLight(y: -1, x: -3.0f, z: 1.2f, r: 0, g: 0, b: 1, intensity: 1));
-
-        float tanHalfFovX = (float)Math.Tan(fovX * 0.5 * Math.PI / 180.0);
-        float tanHalfFovY = (float)Math.Tan(fovY * 0.5 * Math.PI / 180.0);
-
-        Stopwatch stopwatch = new Stopwatch();
-        stopwatch.Start();
-
-        Parallel.For(0, height, y =>
-        //for (int y = 0; y < height; y++)
+        foreach (DotLight light in lights)
         {
-            for (int x = 0; x < width; x++)
+            Vector3 toLight = light.Position - hitPoint;
+            float maxDistance = toLight.Length;
+            Ray lightRay = new(hitPoint, toLight);
+
+            if (IsOccluded(lightRay, maxDistance, objects))
             {
-                float px = (2f * (x + 0.5f) / width - 1f) * tanHalfFovX;
-                float py = (1f - 2f * (y + 0.5f) / height) * tanHalfFovY;
+                continue;
+            }
 
-                Vector3 rayDir = Vector3.Normalize(
-            right * px +
-            camUp * py +
-            forward
-        );
-                Ray ray = new Ray(cameraPos, rayDir);
+            float diffuseFactor = Math.Max(0, Vector3.Dot(hitNormal, lightRay.Direction));
+            float attenuation = 1.0f / Math.Max(0.0001f, maxDistance * maxDistance);
+            Color diffuse = material.Color * light.Color * light.Intensity * diffuseFactor * attenuation * (white - fresnel);
 
-                Color c = TraceRay(ray, objects, dotLights, 4); // MyColor с R, G, B в [0,1]
+            Vector3 viewDirection = -currentRay.Direction;
+            Vector3 halfVector = Vector3.Normalize(lightRay.Direction + viewDirection);
+            float specAngle = Math.Max(0, Vector3.Dot(hitNormal, halfVector));
+            float shininess = 8 + (128 - 8) * (1 - material.Roughness);
+            float specularFactor = MathF.Pow(specAngle, shininess);
+            Color specular = fresnel * light.Color * light.Intensity * specularFactor * attenuation;
 
-                byte r = (byte)(Math.Clamp(c.R, 0, 1) * 255);
-                byte g = (byte)(Math.Clamp(c.G, 0, 1) * 255);
-                byte b = (byte)(Math.Clamp(c.B, 0, 1) * 255);
+            localColor += diffuse + specular;
+        }
 
-                image[x, y] = new Rgb24(r, g, b);
+        Color ambient = material.Color * 0.15f;
+        return localColor + ambient;
+    }
+
+    private static bool IsOccluded(Ray lightRay, float maxDistance, IEnumerable<SceneObject> objects)
+    {
+        foreach (SceneObject sceneObject in objects)
+        {
+            float? distance = sceneObject.HitDistance(lightRay);
+            if (distance is not null && distance < maxDistance)
+            {
+                return true;
             }
         }
-        );
 
-        Console.WriteLine("Время выполнения: {0} мс", stopwatch.ElapsedMilliseconds);
-        Console.WriteLine("Полное время: {0}", stopwatch.Elapsed);
+        return false;
+    }
 
+    private static Color AverageReflections(List<Ray> reflectedRays, List<SceneObject> objects, List<DotLight> lights, int depth)
+    {
+        float red = 0;
+        float green = 0;
+        float blue = 0;
 
-        image.SaveAsJpeg("render.jpg");
-
-        var nativeSettings = new NativeWindowSettings()
+        foreach (Ray ray in reflectedRays)
         {
-            Size = new Vector2i(1000, 1000),
-            Title = "OpenGL Image Display",
-        };
+            Color color = TraceRay(ray, objects, lights, depth);
+            red += color.R;
+            green += color.G;
+            blue += color.B;
+        }
 
-        using var window = new Game(nativeSettings);
-        window.Run();
+        float count = reflectedRays.Count;
+        return new Color(red / count, green / count, blue / count);
     }
 }
-class Game : GameWindow
-{
-    private int texture;
-    private int quadVAO, quadVBO;
 
-    public Game(NativeWindowSettings settings)
-        : base(GameWindowSettings.Default, settings) { }
+static class Program
+{
+    private const int ImageWidth = 1000;
+    private const int ImageHeight = 1000;
+    private const string OutputImagePath = "render.jpg";
+
+    public static void Main()
+    {
+        var (objects, lights) = BuildScene();
+
+        Stopwatch stopwatch = Stopwatch.StartNew();
+        using Image<Rgb24> image = RenderImage(objects, lights);
+        stopwatch.Stop();
+
+        Console.WriteLine($"Время рендеринга: {stopwatch.ElapsedMilliseconds} мс ({stopwatch.Elapsed}).");
+
+        image.SaveAsJpeg(OutputImagePath);
+
+        using var window = new GameWindowRenderer(new NativeWindowSettings
+        {
+            Size = new Vector2i(ImageWidth, ImageHeight),
+            Title = "OpenGL Image Display",
+        });
+
+        window.Run();
+    }
+
+    private static Image<Rgb24> RenderImage(List<SceneObject> objects, List<DotLight> lights)
+    {
+        const float fovX = 55f;
+        const float fovY = 55f;
+
+        Vector3 cameraPosition = new(3.5f, 3.5f, -3.5f);
+        Vector3 lookAt = new(-0.5f, -0.5f, 0f);
+        Vector3 up = Vector3.UnitY;
+
+        Vector3 forward = Vector3.Normalize(lookAt - cameraPosition);
+        Vector3 right = Vector3.Normalize(Vector3.Cross(forward, up));
+        Vector3 cameraUp = Vector3.Cross(right, forward);
+
+        float tanHalfFovX = MathF.Tan(fovX * 0.5f * MathF.PI / 180f);
+        float tanHalfFovY = MathF.Tan(fovY * 0.5f * MathF.PI / 180f);
+
+        var image = new Image<Rgb24>(ImageWidth, ImageHeight);
+
+        Parallel.For(0, ImageHeight, y =>
+        {
+            for (int x = 0; x < ImageWidth; x++)
+            {
+                float px = (2f * (x + 0.5f) / ImageWidth - 1f) * tanHalfFovX;
+                float py = (1f - 2f * (y + 0.5f) / ImageHeight) * tanHalfFovY;
+
+                Vector3 rayDirection = Vector3.Normalize(right * px + cameraUp * py + forward);
+                Ray primaryRay = new(cameraPosition, rayDirection);
+
+                Color color = RayTracer.TraceRay(primaryRay, objects, lights, depth: 4);
+                image[x, y] = new Rgb24(
+                    (byte)(Math.Clamp(color.R, 0, 1) * 255),
+                    (byte)(Math.Clamp(color.G, 0, 1) * 255),
+                    (byte)(Math.Clamp(color.B, 0, 1) * 255));
+            }
+        });
+
+        return image;
+    }
+
+    private static (List<SceneObject> Objects, List<DotLight> Lights) BuildScene()
+    {
+        var objects = new List<SceneObject>
+        {
+            new Sphere(new Material(new Color(1, 1, 1), roughness: 0f, metalness: 0.7f), z: 3),
+            new Sphere(new Material(new Color(1, 0, 0), roughness: 0f, metalness: 0.5f), y: 2, z: 3, radius: 0.5f),
+            new Sphere(Materials.Gold, z: 0, radius: 0.5f),
+            new Sphere(Materials.Glass, z: -2, radius: 0.9f),
+            new Plane(new Material(new Color(0.3f, 0.3f, 0.3f), roughness: 1, refractionIndex: 1), y: -4, sizeX: 20, sizeZ: 20),
+            new Plane(Materials.WhiteDiffuse, y: 4, rotXDegrees: 180, sizeX: 8, sizeZ: 8),
+            new Plane(Materials.WhiteDiffuse, z: 4, rotXDegrees: 270, sizeX: 8, sizeZ: 8),
+            new Plane(Materials.WhiteDiffuse, x: 4, rotZDegrees: 90, sizeX: 8, sizeZ: 8),
+            new Plane(Materials.WhiteDiffuse, x: -4, rotZDegrees: 270, sizeX: 8, sizeZ: 8),
+            new Plane(Materials.WhiteDiffuse, z: -4, rotXDegrees: 90, sizeX: 8, sizeZ: 8),
+        };
+
+        var lights = new List<DotLight>
+        {
+            new(y: 3, intensity: 1),
+            new(x: 2, y: 0, z: 3, g: 1, intensity: 1),
+            new(y: 3, intensity: 1),
+            new(y: -3, z: 3, r: 1, g: 0, b: 0, intensity: 1),
+            new(y: -3, g: 1, intensity: 1),
+            new(y: -3, z: -3, b: 1, intensity: 1),
+            new(x: -3f, y: -1, z: 2.2f, r: 1, g: 0, b: 0, intensity: 1),
+            new(x: -3f, y: -1, z: 1.7f, r: 0, g: 1, b: 0, intensity: 1),
+            new(x: -3f, y: -1, z: 1.2f, r: 0, g: 0, b: 1, intensity: 1),
+        };
+
+        return (objects, lights);
+    }
+}
+
+sealed class GameWindowRenderer : GameWindow
+{
+    private int _texture;
+    private int _quadVao;
+    private int _quadVbo;
+    private int _shader;
+
+    public GameWindowRenderer(NativeWindowSettings settings)
+        : base(GameWindowSettings.Default, settings)
+    {
+    }
 
     protected override void OnLoad()
     {
         base.OnLoad();
 
-        // Загружаем изображение
-        using var image = SixLabors.ImageSharp.Image.Load<SixLabors.ImageSharp.PixelFormats.Rgb24>("render.jpg");
+        using Image<Rgb24> image = Image.Load<Rgb24>("render.jpg");
+        _texture = LoadTexture(image);
 
-        texture = LoadTextureFromImage(image);
-
-        // Простой fullscreen-квад
-        float[] quadVertices = {
-            // positions   // texCoords
-            -1f,  1f,      0f, -1f,//верхняя
-            -1f, -1f,      0f, 0f,//верхняя
-             1f, -1f,      1f, 0f,//нижняя
-
-            -1f,  1f,      0f, -1f,//верхняя
-             1f, -1f,      1f, 0f,//нижняя
-             1f,  1f,      1f, -1f,//нижняя
+        float[] quadVertices =
+        {
+            // positions  // texCoords
+            -1f,  1f, 0f, 1f,
+            -1f, -1f, 0f, 0f,
+             1f, -1f, 1f, 0f,
+            -1f,  1f, 0f, 1f,
+             1f, -1f, 1f, 0f,
+             1f,  1f, 1f, 1f,
         };
 
-        quadVAO = GL.GenVertexArray();
-        quadVBO = GL.GenBuffer();
-        GL.BindVertexArray(quadVAO);
+        _quadVao = GL.GenVertexArray();
+        _quadVbo = GL.GenBuffer();
 
-        GL.BindBuffer(BufferTarget.ArrayBuffer, quadVBO);
+        GL.BindVertexArray(_quadVao);
+        GL.BindBuffer(BufferTarget.ArrayBuffer, _quadVbo);
         GL.BufferData(BufferTarget.ArrayBuffer, quadVertices.Length * sizeof(float), quadVertices, BufferUsageHint.StaticDraw);
 
         GL.EnableVertexAttribArray(0);
@@ -730,9 +597,8 @@ class Game : GameWindow
         GL.EnableVertexAttribArray(1);
         GL.VertexAttribPointer(1, 2, VertexAttribPointerType.Float, false, 4 * sizeof(float), 2 * sizeof(float));
 
-        // Простой shader
-        shader = ShaderHelper.CreateSimpleShader();
-        GL.UseProgram(shader);
+        _shader = ShaderHelper.CreateSimpleShader();
+        GL.UseProgram(_shader);
     }
 
     protected override void OnRenderFrame(FrameEventArgs args)
@@ -740,28 +606,24 @@ class Game : GameWindow
         base.OnRenderFrame(args);
 
         GL.Clear(ClearBufferMask.ColorBufferBit);
-
-        GL.UseProgram(shader);
-        GL.BindVertexArray(quadVAO);
-        GL.BindTexture(TextureTarget.Texture2D, texture);
-        GL.DrawArrays(PrimitiveType.Triangles, 0, 20);
+        GL.UseProgram(_shader);
+        GL.BindVertexArray(_quadVao);
+        GL.BindTexture(TextureTarget.Texture2D, _texture);
+        GL.DrawArrays(PrimitiveType.Triangles, 0, 6);
 
         SwapBuffers();
     }
 
-    private int shader;
-
-    private int LoadTextureFromImage(Image<Rgb24> image)
+    private static int LoadTexture(Image<Rgb24> image)
     {
-        int tex;
-        tex = GL.GenTexture();
-        GL.BindTexture(TextureTarget.Texture2D, tex);
+        int texture = GL.GenTexture();
+        GL.BindTexture(TextureTarget.Texture2D, texture);
 
-        // ImageSharp хранит данные в row-major order
-        var pixels = new byte[image.Width * image.Height * 3];
+        byte[] pixels = new byte[image.Width * image.Height * 3];
         image.CopyPixelDataTo(pixels);
 
-        GL.TexImage2D(TextureTarget.Texture2D,
+        GL.TexImage2D(
+            TextureTarget.Texture2D,
             level: 0,
             internalformat: PixelInternalFormat.Rgb,
             width: image.Width,
@@ -774,7 +636,7 @@ class Game : GameWindow
         GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.Linear);
         GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Linear);
 
-        return tex;
+        return texture;
     }
 }
 
@@ -782,7 +644,7 @@ static class ShaderHelper
 {
     public static int CreateSimpleShader()
     {
-        string vertexShaderSource = @"
+        const string vertexShaderSource = @"
         #version 330 core
         layout(location = 0) in vec2 aPos;
         layout(location = 1) in vec2 aTex;
@@ -793,7 +655,7 @@ static class ShaderHelper
             TexCoord = aTex;
         }";
 
-        string fragmentShaderSource = @"
+        const string fragmentShaderSource = @"
         #version 330 core
         out vec4 FragColor;
         in vec2 TexCoord;
@@ -803,23 +665,33 @@ static class ShaderHelper
             FragColor = texture(screenTexture, TexCoord);
         }";
 
-        int vertex = GL.CreateShader(ShaderType.VertexShader);
-        GL.ShaderSource(vertex, vertexShaderSource);
-        GL.CompileShader(vertex);
+        int vertexShader = CompileShader(vertexShaderSource, ShaderType.VertexShader);
+        int fragmentShader = CompileShader(fragmentShaderSource, ShaderType.FragmentShader);
 
-        int fragment = GL.CreateShader(ShaderType.FragmentShader);
-        GL.ShaderSource(fragment, fragmentShaderSource);
-        GL.CompileShader(fragment);
+        int shaderProgram = GL.CreateProgram();
+        GL.AttachShader(shaderProgram, vertexShader);
+        GL.AttachShader(shaderProgram, fragmentShader);
+        GL.LinkProgram(shaderProgram);
 
-        int program = GL.CreateProgram();
-        GL.AttachShader(program, vertex);
-        GL.AttachShader(program, fragment);
-        GL.LinkProgram(program);
+        GL.DeleteShader(vertexShader);
+        GL.DeleteShader(fragmentShader);
 
-        GL.DeleteShader(vertex);
-        GL.DeleteShader(fragment);
+        return shaderProgram;
+    }
 
-        return program;
+    private static int CompileShader(string source, ShaderType type)
+    {
+        int shader = GL.CreateShader(type);
+        GL.ShaderSource(shader, source);
+        GL.CompileShader(shader);
+
+        GL.GetShader(shader, ShaderParameter.CompileStatus, out int status);
+        if (status == 0)
+        {
+            string log = GL.GetShaderInfoLog(shader);
+            throw new InvalidOperationException($"Ошибка компиляции {type}: {log}");
+        }
+
+        return shader;
     }
 }
-
